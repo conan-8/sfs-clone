@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bridge Designer Game</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: Arial, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            overflow: hidden;
+        }
+
+        #gameContainer {
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+
+        #topBar {
+            background: #16213e;
+            padding: 15px;
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            border-bottom: 2px solid #0f3460;
+            flex-wrap: wrap;
+        }
+
+        #bottomBar {
+            background: #16213e;
+            padding: 15px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            border-top: 2px solid #0f3460;
+            flex-wrap: wrap;
+        }
+
+        #canvas {
+            flex: 1;
+            display: block;
+            background: #0f3460;
+            cursor: crosshair;
+        }
+
+        button {
+            background: #e94560;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: bold;
+            transition: background 0.2s;
+        }
+
+        button:hover {
+            background: #c23650;
+        }
+
+        button:active {
+            transform: scale(0.95);
+        }
+
+        button.active {
+            background: #00d9ff;
+            color: #1a1a2e;
+        }
+
+        button.material-btn {
+            padding: 8px 16px;
+            font-size: 13px;
+        }
+
+        .slider-container {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .slider-container label {
+            font-size: 14px;
+            font-weight: bold;
+        }
+
+        input[type="range"] {
+            width: 150px;
+            cursor: pointer;
+        }
+
+        #weightValue {
+            min-width: 60px;
+            font-weight: bold;
+            color: #00d9ff;
+        }
+
+        #budgetDisplay {
+            font-size: 14px;
+            font-weight: bold;
+            padding: 8px 16px;
+            background: #0f3460;
+            border-radius: 5px;
+        }
+
+        #budgetDisplay .cost {
+            color: #e94560;
+        }
+
+        #budgetDisplay .budget {
+            color: #00d9ff;
+        }
+
+        .info-text {
+            font-size: 12px;
+            color: #aaa;
+            font-style: italic;
+        }
+
+        #modeDisplay {
+            font-size: 16px;
+            font-weight: bold;
+            padding: 8px 16px;
+            background: #0f3460;
+            border-radius: 5px;
+        }
+
+        #modeDisplay.build {
+            color: #00d9ff;
+        }
+
+        #modeDisplay.simulate {
+            color: #ffaa00;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <div id="topBar">
+            <button id="playBtn">▶ SIMULATE</button>
+            <button id="resetBtn">↻ RESET</button>
+            <div id="modeDisplay" class="build">MODE: BUILD</div>
+            <div class="slider-container">
+                <label for="weightSlider">Car Weight:</label>
+                <input type="range" id="weightSlider" min="100" max="2000" value="800" step="50">
+                <span id="weightValue">800 kg</span>
+            </div>
+            <div id="budgetDisplay">
+                Cost: <span class="cost" id="costValue">$0</span> / Budget: <span class="budget">$10000</span>
+            </div>
+        </div>
+
+        <canvas id="canvas"></canvas>
+
+        <div id="bottomBar">
+            <span class="info-text">Materials:</span>
+            <button class="material-btn active" data-material="road">🛣 ROAD ($50/m)</button>
+            <button class="material-btn" data-material="wood">🪵 WOOD ($20/m)</button>
+            <button class="material-btn" data-material="steel">🔩 STEEL ($100/m)</button>
+            <button class="material-btn" data-material="cable">🔗 CABLE ($30/m)</button>
+            <span style="margin: 0 10px;">|</span>
+            <button id="deleteBtn" class="material-btn">🗑 DELETE</button>
+            <span class="info-text" style="margin-left: auto;">Drag from anchor points to build • Red = High Stress • White = Broken</span>
+        </div>
+    </div>
+
+    <script>
+        // ==================== CONSTANTS ====================
+        const GRID_SIZE = 20;
+        const PHYSICS_ITERATIONS = 5;
+        const GRAVITY = 0.5;
+        const DAMPING = 0.99;
+        const BUDGET = 10000;
+
+        // ==================== MATERIALS ====================
+        const MATERIALS = {
+            wood: {
+                name: 'Wood',
+                color: '#8B4513',
+                cost: 20,
+                maxStress: 150,
+                stiffness: 1.0,
+                thickness: 4
+            },
+            steel: {
+                name: 'Steel',
+                color: '#778899',
+                cost: 100,
+                maxStress: 500,
+                stiffness: 1.0,
+                thickness: 5
+            },
+            road: {
+                name: 'Road',
+                color: '#2F4F4F',
+                cost: 50,
+                maxStress: 200,
+                stiffness: 1.0,
+                thickness: 8,
+                isRoad: true
+            },
+            cable: {
+                name: 'Cable',
+                color: '#000000',
+                cost: 30,
+                maxStress: 300,
+                stiffness: 0.5,
+                thickness: 2,
+                isCable: true
+            }
+        };
+
+        // ==================== GAME STATE ====================
+        const game = {
+            mode: 'BUILD', // BUILD or SIMULATE
+            selectedMaterial: 'road',
+            deleteMode: false,
+            points: [],
+            sticks: [],
+            banks: [],
+            car: null,
+            budget: BUDGET,
+            cost: 0
+        };
+
+        // ==================== CANVAS SETUP ====================
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+
+        function resizeCanvas() {
+            canvas.width = canvas.offsetWidth;
+            canvas.height = canvas.offsetHeight;
+            initializeTerrain();
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // ==================== POINT CLASS ====================
+        class Point {
+            constructor(x, y, pinned = false, mass = 1) {
+                this.x = x;
+                this.y = y;
+                this.oldX = x;
+                this.oldY = y;
+                this.mass = mass;
+                this.pinned = pinned;
+                this.radius = 5;
+            }
+
+            update() {
+                if (this.pinned) return;
+
+                // Verlet integration
+                const vx = (this.x - this.oldX) * DAMPING;
+                const vy = (this.y - this.oldY) * DAMPING;
+
+                this.oldX = this.x;
+                this.oldY = this.y;
+
+                // Apply gravity
+                this.x += vx;
+                this.y += vy + GRAVITY * this.mass;
+
+                // Keep within canvas bounds
+                if (this.y > canvas.height - 10) {
+                    this.y = canvas.height - 10;
+                    this.oldY = this.y;
+                }
+            }
+
+            draw() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = this.pinned ? '#ff0000' : '#00d9ff';
+                ctx.fill();
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+
+            contains(mx, my) {
+                const dx = this.x - mx;
+                const dy = this.y - my;
+                return Math.sqrt(dx * dx + dy * dy) < this.radius + 5;
+            }
+        }
+
+        // ==================== STICK CLASS ====================
+        class Stick {
+            constructor(p1, p2, material) {
+                this.p1 = p1;
+                this.p2 = p2;
+                this.material = MATERIALS[material];
+                this.materialType = material;
+
+                const dx = p2.x - p1.x;
+                const dy = p2.y - p1.y;
+                this.targetLength = Math.sqrt(dx * dx + dy * dy);
+                this.broken = false;
+                this.stress = 0;
+            }
+
+            update() {
+                if (this.broken) return;
+
+                const dx = this.p2.x - this.p1.x;
+                const dy = this.p2.y - this.p1.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                const diff = this.targetLength - dist;
+                const percent = (diff / dist) * this.material.stiffness;
+
+                const offsetX = dx * percent * 0.5;
+                const offsetY = dy * percent * 0.5;
+
+                // Calculate stress
+                this.stress = Math.abs(diff);
+
+                // Check for breakage
+                if (this.stress > this.material.maxStress) {
+                    this.broken = true;
+                    return;
+                }
+
+                // For cables, only apply tension (no compression)
+                if (this.material.isCable && diff > 0) {
+                    return;
+                }
+
+                if (!this.p1.pinned) {
+                    this.p1.x -= offsetX;
+                    this.p1.y -= offsetY;
+                }
+                if (!this.p2.pinned) {
+                    this.p2.x += offsetX;
+                    this.p2.y += offsetY;
+                }
+            }
+
+            draw() {
+                if (this.broken) {
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = this.material.thickness;
+                    ctx.setLineDash([5, 5]);
+                } else {
+                    // Color based on stress
+                    const stressRatio = this.stress / this.material.maxStress;
+                    const r = Math.floor(stressRatio * 255);
+                    const g = Math.floor((1 - stressRatio) * 200);
+                    ctx.strokeStyle = `rgb(${r}, ${g}, 0)`;
+                    ctx.lineWidth = this.material.thickness;
+                    ctx.setLineDash([]);
+                }
+
+                ctx.beginPath();
+                ctx.moveTo(this.p1.x, this.p1.y);
+                ctx.lineTo(this.p2.x, this.p2.y);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+
+            contains(mx, my) {
+                const threshold = 10;
+                const dx = this.p2.x - this.p1.x;
+                const dy = this.p2.y - this.p1.y;
+                const length = Math.sqrt(dx * dx + dy * dy);
+                const dot = ((mx - this.p1.x) * dx + (my - this.p1.y) * dy) / (length * length);
+
+                if (dot < 0 || dot > 1) return false;
+
+                const projX = this.p1.x + dot * dx;
+                const projY = this.p1.y + dot * dy;
+                const distToLine = Math.sqrt((mx - projX) ** 2 + (my - projY) ** 2);
+
+                return distToLine < threshold;
+            }
+
+            getCost() {
+                return (this.targetLength / GRID_SIZE) * this.material.cost;
+            }
+        }
+
+        // ==================== CAR CLASS ====================
+        class Car {
+            constructor(weight) {
+                this.weight = weight;
+                this.width = 60;
+                this.height = 30;
+                this.x = 100;
+                this.y = 200;
+                this.vx = 2;
+                this.vy = 0;
+                this.onGround = false;
+            }
+
+            update() {
+                // Apply gravity
+                this.vy += GRAVITY;
+
+                // Move horizontally
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Find road beams beneath car
+                this.onGround = false;
+                const carBottom = this.y + this.height / 2;
+                const carLeft = this.x - this.width / 2;
+                const carRight = this.x + this.width / 2;
+
+                for (let stick of game.sticks) {
+                    if (stick.broken || !stick.material.isRoad) continue;
+
+                    // Check if car is above and near this road segment
+                    const minX = Math.min(stick.p1.x, stick.p2.x);
+                    const maxX = Math.max(stick.p1.x, stick.p2.x);
+
+                    if (carRight > minX && carLeft < maxX) {
+                        // Calculate Y position on the road at car's X
+                        const t = (this.x - stick.p1.x) / (stick.p2.x - stick.p1.x);
+                        const roadY = stick.p1.y + t * (stick.p2.y - stick.p1.y);
+
+                        if (carBottom >= roadY - 10 && carBottom <= roadY + 10) {
+                            this.y = roadY - this.height / 2;
+                            this.vy = 0;
+                            this.onGround = true;
+
+                            // Apply car weight to road points
+                            const force = this.weight * 0.1;
+                            if (!stick.p1.pinned) {
+                                stick.p1.y += force * 0.5;
+                            }
+                            if (!stick.p2.pinned) {
+                                stick.p2.y += force * 0.5;
+                            }
+                        }
+                    }
+                }
+
+                // Limit fall speed
+                if (this.vy > 20) this.vy = 20;
+
+                // Remove if too far down or right
+                if (this.y > canvas.height + 100 || this.x > canvas.width + 100) {
+                    game.car = null;
+                }
+            }
+
+            draw() {
+                // Car body
+                ctx.fillStyle = '#ff6b6b';
+                ctx.fillRect(this.x - this.width / 2, this.y - this.height / 2, this.width, this.height);
+
+                // Wheels
+                ctx.fillStyle = '#333';
+                ctx.beginPath();
+                ctx.arc(this.x - 15, this.y + this.height / 2, 8, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(this.x + 15, this.y + this.height / 2, 8, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Window
+                ctx.fillStyle = '#4ecdc4';
+                ctx.fillRect(this.x - 10, this.y - this.height / 2 + 5, 20, 15);
+            }
+        }
+
+        // ==================== TERRAIN ====================
+        function initializeTerrain() {
+            game.banks = [];
+            game.points = [];
+            game.sticks = [];
+            game.cost = 0;
+
+            const bankWidth = 60;
+            const bankHeight = 150;
+            const gap = canvas.width - 2 * bankWidth - 40;
+
+            // Left bank
+            game.banks.push({
+                x: 20,
+                y: canvas.height - bankHeight - 20,
+                width: bankWidth,
+                height: bankHeight
+            });
+
+            // Right bank
+            game.banks.push({
+                x: canvas.width - bankWidth - 20,
+                y: canvas.height - bankHeight - 20,
+                width: bankWidth,
+                height: bankHeight
+            });
+
+            // Create anchor points on banks
+            // Left bank anchors
+            for (let i = 0; i < 4; i++) {
+                const y = game.banks[0].y + i * 40;
+                game.points.push(new Point(game.banks[0].x + bankWidth, y, true));
+            }
+
+            // Right bank anchors
+            for (let i = 0; i < 4; i++) {
+                const y = game.banks[1].y + i * 40;
+                game.points.push(new Point(game.banks[1].x, y, true));
+            }
+
+            updateCost();
+        }
+
+        // ==================== INPUT HANDLING ====================
+        const mouse = {
+            x: 0,
+            y: 0,
+            down: false,
+            dragStart: null,
+            ghostEnd: null
+        };
+
+        function snapToGrid(x, y) {
+            return {
+                x: Math.round(x / GRID_SIZE) * GRID_SIZE,
+                y: Math.round(y / GRID_SIZE) * GRID_SIZE
+            };
+        }
+
+        function getPointAt(x, y) {
+            for (let point of game.points) {
+                if (point.contains(x, y)) {
+                    return point;
+                }
+            }
+            return null;
+        }
+
+        function getStickAt(x, y) {
+            for (let stick of game.sticks) {
+                if (stick.contains(x, y)) {
+                    return stick;
+                }
+            }
+            return null;
+        }
+
+        canvas.addEventListener('mousedown', (e) => {
+            if (game.mode !== 'BUILD') return;
+
+            const rect = canvas.getBoundingClientRect();
+            mouse.x = e.clientX - rect.left;
+            mouse.y = e.clientY - rect.top;
+            mouse.down = true;
+
+            if (game.deleteMode) {
+                // Delete point or stick
+                const point = getPointAt(mouse.x, mouse.y);
+                if (point && !point.pinned) {
+                    // Remove point and all connected sticks
+                    game.sticks = game.sticks.filter(s => s.p1 !== point && s.p2 !== point);
+                    game.points = game.points.filter(p => p !== point);
+                    updateCost();
+                    return;
+                }
+
+                const stick = getStickAt(mouse.x, mouse.y);
+                if (stick) {
+                    game.sticks = game.sticks.filter(s => s !== stick);
+                    updateCost();
+                    return;
+                }
+            } else {
+                // Start dragging
+                const point = getPointAt(mouse.x, mouse.y);
+                if (point) {
+                    mouse.dragStart = point;
+                }
+            }
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            mouse.x = e.clientX - rect.left;
+            mouse.y = e.clientY - rect.top;
+
+            if (mouse.down && mouse.dragStart && game.mode === 'BUILD') {
+                const snapped = snapToGrid(mouse.x, mouse.y);
+                mouse.ghostEnd = snapped;
+            }
+        });
+
+        canvas.addEventListener('mouseup', (e) => {
+            if (game.mode !== 'BUILD' || game.deleteMode) {
+                mouse.down = false;
+                mouse.dragStart = null;
+                mouse.ghostEnd = null;
+                return;
+            }
+
+            if (mouse.dragStart && mouse.ghostEnd) {
+                const rect = canvas.getBoundingClientRect();
+                mouse.x = e.clientX - rect.left;
+                mouse.y = e.clientY - rect.top;
+
+                const snapped = snapToGrid(mouse.x, mouse.y);
+
+                // Don't create if too short
+                const dx = snapped.x - mouse.dragStart.x;
+                const dy = snapped.y - mouse.dragStart.y;
+                const length = Math.sqrt(dx * dx + dy * dy);
+
+                if (length < GRID_SIZE) {
+                    mouse.down = false;
+                    mouse.dragStart = null;
+                    mouse.ghostEnd = null;
+                    return;
+                }
+
+                // Find or create end point
+                let endPoint = getPointAt(snapped.x, snapped.y);
+                if (!endPoint) {
+                    endPoint = new Point(snapped.x, snapped.y, false);
+                    game.points.push(endPoint);
+                }
+
+                // Check if stick already exists
+                const exists = game.sticks.some(s =>
+                    (s.p1 === mouse.dragStart && s.p2 === endPoint) ||
+                    (s.p1 === endPoint && s.p2 === mouse.dragStart)
+                );
+
+                if (!exists && mouse.dragStart !== endPoint) {
+                    const newStick = new Stick(mouse.dragStart, endPoint, game.selectedMaterial);
+                    const cost = newStick.getCost();
+
+                    if (game.cost + cost <= BUDGET) {
+                        game.sticks.push(newStick);
+                        updateCost();
+                    } else {
+                        // Remove the point if we just created it
+                        if (!getPointAt(snapped.x, snapped.y)) {
+                            game.points = game.points.filter(p => p !== endPoint);
+                        }
+                        alert('Budget exceeded! Cannot add this beam.');
+                    }
+                }
+            }
+
+            mouse.down = false;
+            mouse.dragStart = null;
+            mouse.ghostEnd = null;
+        });
+
+        // ==================== UI CONTROLS ====================
+        document.getElementById('playBtn').addEventListener('click', () => {
+            if (game.mode === 'BUILD') {
+                game.mode = 'SIMULATE';
+                game.car = new Car(parseInt(document.getElementById('weightSlider').value));
+                document.getElementById('playBtn').textContent = '⏸ PAUSE';
+                document.getElementById('modeDisplay').textContent = 'MODE: SIMULATE';
+                document.getElementById('modeDisplay').className = 'simulate';
+            } else {
+                game.mode = 'BUILD';
+                game.car = null;
+                document.getElementById('playBtn').textContent = '▶ SIMULATE';
+                document.getElementById('modeDisplay').textContent = 'MODE: BUILD';
+                document.getElementById('modeDisplay').className = 'build';
+            }
+        });
+
+        document.getElementById('resetBtn').addEventListener('click', () => {
+            game.mode = 'BUILD';
+            game.car = null;
+            initializeTerrain();
+            document.getElementById('playBtn').textContent = '▶ SIMULATE';
+            document.getElementById('modeDisplay').textContent = 'MODE: BUILD';
+            document.getElementById('modeDisplay').className = 'build';
+        });
+
+        document.getElementById('weightSlider').addEventListener('input', (e) => {
+            document.getElementById('weightValue').textContent = e.target.value + ' kg';
+            if (game.car) {
+                game.car.weight = parseInt(e.target.value);
+            }
+        });
+
+        document.querySelectorAll('.material-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const material = btn.dataset.material;
+                if (material) {
+                    game.selectedMaterial = material;
+                    game.deleteMode = false;
+                    document.querySelectorAll('.material-btn').forEach(b => b.classList.remove('active'));
+                    btn.classList.add('active');
+                    canvas.style.cursor = 'crosshair';
+                }
+            });
+        });
+
+        document.getElementById('deleteBtn').addEventListener('click', () => {
+            game.deleteMode = !game.deleteMode;
+            if (game.deleteMode) {
+                document.getElementById('deleteBtn').classList.add('active');
+                document.querySelectorAll('.material-btn[data-material]').forEach(b => b.classList.remove('active'));
+                canvas.style.cursor = 'pointer';
+            } else {
+                document.getElementById('deleteBtn').classList.remove('active');
+                canvas.style.cursor = 'crosshair';
+            }
+        });
+
+        function updateCost() {
+            game.cost = 0;
+            for (let stick of game.sticks) {
+                game.cost += stick.getCost();
+            }
+            document.getElementById('costValue').textContent = '$' + Math.round(game.cost);
+        }
+
+        // ==================== RENDERING ====================
+        function drawGrid() {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+            ctx.lineWidth = 1;
+
+            for (let x = 0; x < canvas.width; x += GRID_SIZE) {
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, canvas.height);
+                ctx.stroke();
+            }
+
+            for (let y = 0; y < canvas.height; y += GRID_SIZE) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(canvas.width, y);
+                ctx.stroke();
+            }
+        }
+
+        function drawBanks() {
+            ctx.fillStyle = '#DAA520';
+            for (let bank of game.banks) {
+                ctx.fillRect(bank.x, bank.y, bank.width, bank.height);
+
+                // Add some texture
+                ctx.strokeStyle = '#B8860B';
+                ctx.lineWidth = 2;
+                for (let i = 0; i < 5; i++) {
+                    const y = bank.y + i * 30;
+                    ctx.beginPath();
+                    ctx.moveTo(bank.x, y);
+                    ctx.lineTo(bank.x + bank.width, y);
+                    ctx.stroke();
+                }
+            }
+        }
+
+        function drawGhostLine() {
+            if (mouse.dragStart && mouse.ghostEnd && game.mode === 'BUILD' && !game.deleteMode) {
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+                ctx.lineWidth = 3;
+                ctx.setLineDash([5, 5]);
+                ctx.beginPath();
+                ctx.moveTo(mouse.dragStart.x, mouse.dragStart.y);
+                ctx.lineTo(mouse.ghostEnd.x, mouse.ghostEnd.y);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Draw potential end point
+                ctx.fillStyle = 'rgba(0, 217, 255, 0.5)';
+                ctx.beginPath();
+                ctx.arc(mouse.ghostEnd.x, mouse.ghostEnd.y, 5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        function render() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            drawGrid();
+            drawBanks();
+
+            // Draw sticks
+            for (let stick of game.sticks) {
+                stick.draw();
+            }
+
+            // Draw points
+            for (let point of game.points) {
+                point.draw();
+            }
+
+            // Draw car
+            if (game.car) {
+                game.car.draw();
+            }
+
+            drawGhostLine();
+        }
+
+        // ==================== PHYSICS UPDATE ====================
+        function updatePhysics() {
+            if (game.mode !== 'SIMULATE') return;
+
+            // Update car
+            if (game.car) {
+                game.car.update();
+            }
+
+            // Update points
+            for (let point of game.points) {
+                point.update();
+            }
+
+            // Constraint solving iterations
+            for (let i = 0; i < PHYSICS_ITERATIONS; i++) {
+                for (let stick of game.sticks) {
+                    stick.update();
+                }
+            }
+
+            // Remove broken sticks
+            const beforeCount = game.sticks.length;
+            game.sticks = game.sticks.filter(s => !s.broken);
+
+            // Clean up orphaned points (not pinned and not connected to any stick)
+            game.points = game.points.filter(p => {
+                if (p.pinned) return true;
+                return game.sticks.some(s => s.p1 === p || s.p2 === p);
+            });
+        }
+
+        // ==================== GAME LOOP ====================
+        function gameLoop() {
+            updatePhysics();
+            render();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // ==================== START GAME ====================
+        initializeTerrain();
+        gameLoop();
+    </script>
+</body>
+</html>
